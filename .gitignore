@@ -1,0 +1,41 @@
+# Caches Python et tests
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environnements virtuels
+.venv/
+venv/
+env/
+
+# Configuration locale, variables et secrets (non versionnés)
+.env
+.env.*
+config_local.py
+*.pem
+*.key
+
+# Sauvegardes automatiques d'ACL et bases locales
+sauvegardes_acl/
+archives/
+*.grist
+*.sqlite
+*.sqlite3
+
+# Exports bureautiques et données locales
+*.xlsx
+*.xls
+*.csv
+
+# Fichiers temporaires et éditeurs
+~$*.xlsx
+*.tmp
+*.bak
+*.log
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

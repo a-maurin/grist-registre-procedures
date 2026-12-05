@@ -1,0 +1,5 @@
+# Dépendances cœur (déploiement Grist et API Géo)
+requests>=2.31.0
+
+# Suite de tests hors ligne (optionnel en exploitation)
+# pytest>=8.0.0
