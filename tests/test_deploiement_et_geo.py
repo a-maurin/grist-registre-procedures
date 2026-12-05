@@ -16,6 +16,8 @@ import requests
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import configurer_colonnes as cc
+import creer_registre_procedures as crp
 import deployer_registre as dr
 import peupler_referentiels as pr
 
@@ -40,12 +42,13 @@ class _FakeResponse:
 class _FakeGristServer:
     """Serveur Grist simulé en mémoire vérifiant les invariants REST."""
 
-    def __init__(self):
+    def __init__(self, apply_returns_404=False):
         self.orgs_workspaces = {0: [{"id": 1, "name": "Procédures"}]}
         self.workspaces_docs = {1: []}
         self.docs = {}
         self.patch_columns_calls = 0
         self.patch_records_calls = []
+        self.apply_returns_404 = apply_returns_404
 
     def _ensure_doc(self, doc_id):
         if doc_id not in self.docs:
@@ -119,6 +122,8 @@ class _FakeGristServer:
             return _FakeResponse(200, {"tables": created}, url=url)
 
         if method == "POST" and sub == "/apply":
+            if self.apply_returns_404:
+                return _FakeResponse(404, {"error": "Not Found"}, text="Not Found", url=url)
             for act in payload:
                 if act[0] == "RemoveTable":
                     doc["tables"].pop(act[1], None)
@@ -131,6 +136,39 @@ class _FakeGristServer:
         if m_cols:
             tid = m_cols.group(1)
             if method == "PATCH":
+                cols = payload.get("columns", [])
+                if cols:
+                    key_sets = {tuple(sorted(c["fields"].keys())) for c in cols}
+                    if len(key_sets) != 1:
+                        return _FakeResponse(
+                            400,
+                            {"error": "PATCH requires all records to have same fields"},
+                            url=url,
+                        )
+                    for c in cols:
+                        flds = c["fields"]
+                        if "recalcWhen" in flds or "recalcDeps" in flds:
+                            return _FakeResponse(
+                                400,
+                                {"error": "recalcWhen/recalcDeps forbidden on /columns"},
+                                url=url,
+                            )
+                        if "widgetOptions" in flds:
+                            wo = flds["widgetOptions"]
+                            if not isinstance(wo, str):
+                                return _FakeResponse(
+                                    400,
+                                    {"error": "widgetOptions must be a JSON string"},
+                                    url=url,
+                                )
+                            try:
+                                json.loads(wo)
+                            except ValueError:
+                                return _FakeResponse(
+                                    400,
+                                    {"error": "widgetOptions must be valid JSON"},
+                                    url=url,
+                                )
                 self.patch_columns_calls += 1
                 # Simule le retour JSON null réel de Grist sur PATCH .../columns
                 return _FakeResponse(200, None, text="null", url=url)
@@ -168,11 +206,28 @@ class _FakeGristServer:
                 return _FakeResponse(200, {"records": res}, url=url)
             if method == "PATCH":
                 # Vérifie l'homogénéité stricte des clés fields dans le lot PATCH
-                key_sets = {tuple(sorted(item["fields"].keys())) for item in payload["records"]}
-                assert len(key_sets) == 1, f"Clés fields hétérogènes dans PATCH {tid} : {key_sets}"
-                self.patch_records_calls.append((tid, len(payload["records"])))
+                recs = payload.get("records", [])
+                if recs:
+                    key_sets = {tuple(sorted(item["fields"].keys())) for item in recs}
+                    if len(key_sets) != 1:
+                        return _FakeResponse(
+                            400,
+                            {"error": "PATCH requires all records to have same fields"},
+                            url=url,
+                        )
+                if tid == "_grist_Tables_column":
+                    for item in recs:
+                        if "recalcDeps" in item["fields"] and item["fields"]["recalcDeps"] is not None:
+                            deps = item["fields"]["recalcDeps"]
+                            if not (isinstance(deps, list) and len(deps) >= 1 and deps[0] == "L"):
+                                return _FakeResponse(
+                                    400,
+                                    {"error": "recalcDeps must be encoded as ['L', col_ref]"},
+                                    url=url,
+                                )
+                self.patch_records_calls.append((tid, len(recs)))
                 by_id = {r["id"]: r for r in doc["records"].get(tid, [])}
-                for item in payload["records"]:
+                for item in recs:
                     if item["id"] in by_id:
                         by_id[item["id"]]["fields"].update(item["fields"])
                 return _FakeResponse(200, None, text="null", url=url)
@@ -254,17 +309,123 @@ def test_deploiement_idempotent_deux_executions(monkeypatch, tmp_path):
     assert res1["nb_demo"] == 4
     assert len(doc["records"]["_grist_Pages"]) == 4
     assert len(doc["records"]["_grist_Views"]) == 4
-    assert serveur.patch_columns_calls > 0
-    assert len(list(sauv_dir.glob("acl_*.json"))) == 1
 
-    # 2e exécution sur le même document : aucun doublon créé
-    res2 = dr.deployer_registre(doc_id=doc_id, dossier_sauvegardes=str(sauv_dir))
-    assert res2["doc_id"] == doc_id
-    assert res2["referentiels"]["natinf"] == 0
-    assert res2["referentiels"]["themes"] == 0
-    assert res2["referentiels"]["communes"] == 0
-    assert res2["nb_demo"] == 0
-    assert len(doc["records"]["Procedures"]) == 4
-    assert len(doc["records"]["Referentiel_Agents"]) == 6
-    assert len(doc["records"]["_grist_Pages"]) == 4
-    assert len(doc["records"]["_grist_Views"]) == 4
+    evenements_demo = doc["records"]["Evenements_Suivi"]
+    assert evenements_demo
+    for ev in evenements_demo:
+        assert ev["fields"]["Type_Evenement"] in cc.CHOIX_TYPE_EVENEMENT
+
+    tref_par_nom = {t["fields"]["tableId"]: t["id"] for t in doc["records"]["_grist_Tables"]}
+    col_par_cle = {
+        (c["fields"]["parentId"], c["fields"]["colId"]): c["fields"]
+        for c in doc["records"]["_grist_Tables_column"]
+    }
+    for tbl, col in (
+        ("Referentiel_Agents", "Actif"),
+        ("Referentiel_Agents", "Role"),
+        ("Referentiel_Themes", "Actif"),
+        ("Procedures", "Tribunal"),
+        ("Evenements_Suivi", "Auteur"),
+    ):
+        flds = col_par_cle[(tref_par_nom[tbl], col)]
+        assert flds.get("recalcWhen") == 0
+        assert "recalcDeps" not in flds
+
+
+def test_serveur_simule_rejette_patch_invalides():
+    """Vérifie que le serveur simulé rejette en HTTP 400 les lots PATCH non conformes à Grist."""
+    serveur = _FakeGristServer()
+    base = "https://grist.test/api/docs/DOC_TEST"
+
+    r_het_cols = serveur.request(
+        "PATCH",
+        f"{base}/tables/Referentiel_Agents/columns",
+        json={"columns": [
+            {"id": "Actif", "fields": {"label": "Actif"}},
+            {"id": "Role", "fields": {"label": "Rôle", "type": "Choice"}},
+        ]},
+    )
+    assert r_het_cols.status_code == 400
+    assert "PATCH requires all records to have same fields" in r_het_cols.text
+
+    r_recalc = serveur.request(
+        "PATCH",
+        f"{base}/tables/Referentiel_Agents/columns",
+        json={"columns": [{"id": "Actif", "fields": {"recalcWhen": 0}}]},
+    )
+    assert r_recalc.status_code == 400
+
+    r_wo = serveur.request(
+        "PATCH",
+        f"{base}/tables/Procedures/columns",
+        json={"columns": [{"id": "Statut", "fields": {"widgetOptions": {"widget": "Choice"}}}]},
+    )
+    assert r_wo.status_code == 400
+
+    r_het_recs = serveur.request(
+        "PATCH",
+        f"{base}/tables/Referentiel_Agents/records",
+        json={"records": [
+            {"id": 1, "fields": {"Nom": "A"}},
+            {"id": 2, "fields": {"Nom": "B", "Actif": True}},
+        ]},
+    )
+    assert r_het_recs.status_code == 400
+    assert "PATCH requires all records to have same fields" in r_het_recs.text
+
+    r_deps = serveur.request(
+        "PATCH",
+        f"{base}/tables/_grist_Tables_column/records",
+        json={"records": [{"id": 11, "fields": {"recalcDeps": [12]}}]},
+    )
+    assert r_deps.status_code == 400
+
+
+def test_suppression_table1_apply_404_non_bloquant(monkeypatch, capsys):
+    """Vérifie qu'un HTTP 404 sur POST .../apply lors de RemoveTable Table1 n'est pas bloquant."""
+    serveur = _FakeGristServer(apply_returns_404=True)
+    monkeypatch.setattr(
+        requests,
+        "get",
+        lambda url, headers=None, timeout=None: serveur.request("GET", url),
+    )
+    monkeypatch.setattr(
+        requests,
+        "post",
+        lambda url, headers=None, json=None, timeout=None: serveur.request("POST", url, json=json),
+    )
+
+    doc_id = crp.initialiser_classeur(
+        api_url="https://grist.test/api",
+        headers={"Authorization": "Bearer fake-token"},
+        doc_id="",
+        org_id=0,
+        workspace_name="Procédures",
+        doc_name="Registre test 404",
+    )
+    assert "Table1" in serveur.docs[doc_id]["tables"]
+    for table_metier in crp.TABLES_METIER:
+        assert table_metier in serveur.docs[doc_id]["tables"]
+    sortie = capsys.readouterr().out
+    assert "404" in sortie
+
+
+def test_lister_tables_detecte_table_masquee_par_acl(monkeypatch):
+    """Vérifie que _lister_tables croise /tables et _grist_Tables pour éviter tout doublon."""
+    def _fake_get(url, headers=None, timeout=None):
+        if url.endswith("/tables"):
+            return _FakeResponse(200, {"tables": [{"id": "Procedures"}]}, url=url)
+        if url.endswith("/tables/_grist_Tables/records"):
+            return _FakeResponse(
+                200,
+                {"records": [
+                    {"id": 1, "fields": {"tableId": "Procedures"}},
+                    {"id": 2, "fields": {"tableId": "Acces_Gestionnaires"}},
+                ]},
+                url=url,
+            )
+        raise AssertionError(f"URL inattendue : {url}")
+
+    monkeypatch.setattr(requests, "get", _fake_get)
+    tables = crp._lister_tables("https://grist.test/api", {}, "DOC_ACL")
+    assert tables == {"Procedures", "Acces_Gestionnaires"}

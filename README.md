@@ -37,10 +37,10 @@ Le guide détaillé d'utilisation figure dans [docs/guide_utilisateur_registre_p
 
 Les règles ACL s'appuient sur l'attribut utilisateur `user.Agent` lié à `Referentiel_Agents.Email` et sur `Referentiel_Agents.Role`, sans aucune adresse électronique figée dans les formules :
 
-- **Propriétaire** (`user.Access == OWNER`) : seul habilité à modifier la structure du classeur (`-S` bloqué pour tout autre utilisateur).
-- **Gestionnaire** (`Referentiel_Agents.Role == "Gestionnaire"`) : pleins pouvoirs (`+R+U+C+D`) sur l'ensemble des tables, y compris la suppression définitive dans `Procedures` et `Evenements_Suivi`, la mise à jour des référentiels et l'accès à `📊 Synthèse et pilotage` et `👥 Gestion des agents`.
-- **Agent** (`user.Access == EDITOR`) : consultation, création et modification (`+R+U+C-D`) des procédures et des événements de suivi du service, consultation en lecture seule des référentiels, sans suppression définitive ni accès à `Acces_Gestionnaires`.
-- **Tiers ou anonyme** : accès totalement bloqué (`-R-U-C-D`).
+- **Propriétaire** (`user.Access == OWNER`) : pleins pouvoirs (`+R+U+C+D`) sur toutes les tables (y compris s'il ne figure pas dans `Referentiel_Agents`) et seul habilité à modifier la structure du classeur (`-S` bloqué pour tout autre utilisateur).
+- **Gestionnaire** (`user.Access == EDITOR`, fiche active avec `Referentiel_Agents.Role == "Gestionnaire"`) : pleins pouvoirs (`+R+U+C+D`) sur l'ensemble des tables, y compris la suppression définitive dans `Procedures` et `Evenements_Suivi`, la mise à jour des référentiels et l'accès à `📊 Synthèse et pilotage` et `👥 Gestion des agents`.
+- **Agent** (`user.Access == EDITOR`, fiche active dans `Referentiel_Agents`) : consultation, création et modification (`+R+U+C-D`) des procédures et des événements de suivi du service, consultation en lecture seule des référentiels, sans suppression définitive ni accès à `Acces_Gestionnaires`.
+- **Tiers, anonyme, compte inactif ou absent de `Referentiel_Agents`** : accès totalement bloqué (`-R-U-C-D`).
 
 Avant toute application de règles, [configurer_droits.py](configurer_droits.py) enregistre une sauvegarde JSON horodatée dans `sauvegardes_acl/` (dossier exclu de Git). Pour restaurer une sauvegarde :
 

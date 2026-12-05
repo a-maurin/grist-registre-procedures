@@ -337,14 +337,14 @@ def inserer_donnees_demo(api_url, headers, doc_id):
             {
                 "Procedure": ids_meres[1] if len(ids_meres) > 1 else mere_id,
                 "Date_Evenement": _date_ts(annee, 2, 22),
-                "Type_Evenement": "Transmission parquet",
+                "Type_Evenement": "Transmission / Envoi",
                 "Auteur": a2,
                 "Commentaire": "Envoi dématérialisé du dossier complet au parquet.",
             },
             {
                 "Procedure": ids_meres[2] if len(ids_meres) > 2 else mere_id,
                 "Date_Evenement": _date_ts(annee, 2, 15),
-                "Type_Evenement": "Réponse / Orientation parquet",
+                "Type_Evenement": "Retour parquet",
                 "Auteur": a1,
                 "Commentaire": "Retour parquet : proposition de composition pénale.",
             },

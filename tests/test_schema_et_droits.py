@@ -289,3 +289,86 @@ def test_formule_anomalies_graduees_et_niveau():
         "Date_Transmission_Parquet": datetime.date(2026, 4, 23),
     })
     assert anom_dess == "" and niv_dess == "OK"
+
+
+def _resoudre_permission_acl(regles, resource_id, access, agent):
+    """Évalue les formules ACL dans l'ordre Grist et renvoie le premier permissionsText applicable."""
+    class _Agent:
+        def __init__(self, role, actif):
+            self.Role = role
+            self.Actif = actif
+
+    class _User:
+        def __init__(self, acc, ag):
+            self.Access = acc
+            self.Email = "utilisateur@exemple.fr"
+            self.Agent = _Agent(*ag) if ag is not None else None
+
+    class _Rec:
+        Email = "autre@exemple.fr"
+
+    env = {
+        "OWNER": "owners",
+        "EDITOR": "editors",
+        "VIEWER": "viewers",
+        "user": _User(access, agent),
+        "rec": _Rec(),
+    }
+    for regle in regles:
+        if regle["resource"] != resource_id or not regle["permissionsText"]:
+            continue
+        formule = regle["aclFormula"]
+        if not formule or eval(formule, {"__builtins__": {}}, env):
+            return regle["permissionsText"]
+    return None
+
+
+def test_evaluation_acl_owner_gestionnaire_agent_inactif_et_exterieur():
+    """Vérifie le modèle fail-closed ACL sur Acces_Gestionnaires et les 6 autres tables métier."""
+    ids = list(range(10, 10 + len(cd.RESSOURCES_ACL)))
+    regles = cd.construire_regles(ids)
+    res_par_table = {
+        (r["tableId"], r["colIds"]): idx
+        for r, idx in zip(cd.RESSOURCES_ACL, ids)
+    }
+    toutes_tables = (
+        "Acces_Gestionnaires",
+        "Referentiel_Agents",
+        "Procedures",
+        "Evenements_Suivi",
+        "Referentiel_NATINF",
+        "Referentiel_Themes",
+        "Referentiel_Communes",
+    )
+
+    # 1. OWNER hors Referentiel_Agents : pleins pouvoirs partout et structure non bloquée
+    assert _resoudre_permission_acl(regles, res_par_table[("*", "*")], "owners", None) is None
+    for tbl in toutes_tables:
+        assert _resoudre_permission_acl(regles, res_par_table[(tbl, "*")], "owners", None) == "+R+U+C+D"
+
+    # 2. EDITOR gestionnaire actif : pleins pouvoirs partout, structure verrouillée (-S)
+    assert _resoudre_permission_acl(regles, res_par_table[("*", "*")], "editors", ("Gestionnaire", True)) == "-S"
+    for tbl in toutes_tables:
+        assert _resoudre_permission_acl(
+            regles, res_par_table[(tbl, "*")], "editors", ("Gestionnaire", True)
+        ) == "+R+U+C+D"
+
+    # 3. EDITOR agent actif : bloqué sur Acces_Gestionnaires, +R+U+C-D sur suivi, lecture seule sur référentiels
+    assert _resoudre_permission_acl(
+        regles, res_par_table[("Acces_Gestionnaires", "*")], "editors", ("Agent", True)
+    ) == "-R-U-C-D"
+    for tbl in ("Procedures", "Evenements_Suivi"):
+        assert _resoudre_permission_acl(regles, res_par_table[(tbl, "*")], "editors", ("Agent", True)) == "+R+U+C-D"
+    for tbl in ("Referentiel_Agents", "Referentiel_NATINF", "Referentiel_Themes", "Referentiel_Communes"):
+        assert _resoudre_permission_acl(regles, res_par_table[(tbl, "*")], "editors", ("Agent", True)) == "+R-U-C-D"
+
+    # 4-7. Gestionnaire inactif, Agent inactif, EDITOR absent de l'annuaire et extérieur/anonyme : -R-U-C-D partout
+    for acc, agent in (
+        ("editors", ("Gestionnaire", False)),
+        ("editors", ("Agent", False)),
+        ("editors", None),
+        ("viewers", None),
+        ("", None),
+    ):
+        for tbl in toutes_tables:
+            assert _resoudre_permission_acl(regles, res_par_table[(tbl, "*")], acc, agent) == "-R-U-C-D"

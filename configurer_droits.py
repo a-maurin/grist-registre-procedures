@@ -4,16 +4,17 @@
 """
 Configuration des droits d'accès granulaires dans Grist (Registre des procédures).
 
-Principes de sécurité appliqués :
+Principes de sécurité appliqués (modèle strict fail-closed) :
 1. Verrouillage de la structure (-S) pour tout utilisateur autre que le propriétaire (user.Access == OWNER).
-2. Deux rôles métier pilotés dynamiquement par Referentiel_Agents.Role :
-   - Gestionnaire (user.Agent.Role == "Gestionnaire") : pleins pouvoirs (+R+U+C+D) ;
-   - Agent (user.Access == EDITOR ou OWNER) : lecture, création et modification (+R+U+C-D)
+2. Deux rôles métier pilotés dynamiquement par Referentiel_Agents :
+   - Propriétaire (user.Access == OWNER) : pleins pouvoirs (+R+U+C+D) sur toutes les tables, y compris s'il ne figure pas dans Referentiel_Agents ;
+   - Gestionnaire (user.Access == EDITOR et fiche active avec Role == "Gestionnaire") : pleins pouvoirs (+R+U+C+D) ;
+   - Agent (user.Access == EDITOR et fiche active dans Referentiel_Agents) : lecture, création et modification (+R+U+C-D)
      sur Procedures et Evenements_Suivi, sans suppression définitive (-D).
-3. Référentiels métier (NATINF, Thèmes, Communes, Agents) en lecture seule pour les agents
-   (+R-U-C-D) et modifiables par les gestionnaires (+R+U+C+D).
-4. Table technique Acces_Gestionnaires accessible uniquement aux gestionnaires.
-5. Verrouillage complet (-R-U-C-D) pour tout utilisateur extérieur ou anonyme.
+3. Référentiels métier (NATINF, Thèmes, Communes, Agents) en lecture seule pour les agents actifs
+   (+R-U-C-D) et modifiables par les gestionnaires et le propriétaire (+R+U+C+D).
+4. Table technique Acces_Gestionnaires accessible uniquement au propriétaire et aux gestionnaires actifs.
+5. Verrouillage complet (-R-U-C-D) pour tout utilisateur extérieur, anonyme, inactif ou absent de Referentiel_Agents.
 
 Une sauvegarde JSON des règles ACL existantes est enregistrée dans sauvegardes_acl/ avant purge,
 avec restauration automatique en cas d'erreur ou manuellement via :
@@ -39,8 +40,8 @@ USER_ATTR_AGENT = json.dumps({
 })
 
 EST_PROPRIETAIRE = "user.Access == OWNER"
-EST_GESTIONNAIRE = '((user.Access == OWNER or user.Access == EDITOR) and user.Agent and user.Agent.Role == "Gestionnaire")'
-EST_AGENT = "(user.Access == EDITOR or user.Access == OWNER)"
+EST_GESTIONNAIRE = '(user.Access == OWNER or (user.Access == EDITOR and user.Agent and user.Agent.Role == "Gestionnaire" and user.Agent.Actif))'
+EST_AGENT = "(user.Access == OWNER or (user.Access == EDITOR and user.Agent and user.Agent.Actif))"
 EST_LIGNE_UTILISATEUR = f"({EST_GESTIONNAIRE} or {EST_AGENT}) and rec.Email == user.Email"
 
 RESSOURCES_ACL = [

@@ -192,6 +192,17 @@ return " | ".join(alertes)"""
 FORMULE_ANOMALIES = construire_formule_anomalies()
 
 
+def _normaliser_recalc_deps(valeur):
+    """Encode recalcDeps au format liste Grist ["L", col_ref, ...]."""
+    if valeur is None:
+        return None
+    if isinstance(valeur, (list, tuple)):
+        if valeur and valeur[0] == "L":
+            return list(valeur)
+        return ["L", *valeur]
+    return ["L", valeur]
+
+
 def _construire_definitions_colonnes(
     tables_ref,
     cols_map,
@@ -222,7 +233,6 @@ def _construire_definitions_colonnes(
             "isFormula": False,
             "formula": "return True",
             "recalcWhen": 0,
-            "recalcDeps": None,
         }),
         ("Referentiel_Agents", "Role", {
             "untieColIdFromLabel": True,
@@ -231,7 +241,6 @@ def _construire_definitions_colonnes(
             "isFormula": False,
             "formula": 'return "Agent"',
             "recalcWhen": 0,
-            "recalcDeps": None,
             "widgetOptions": json.dumps({
                 "widget": "Choice",
                 "choices": CHOIX_ROLE,
@@ -245,7 +254,6 @@ def _construire_definitions_colonnes(
             "isFormula": False,
             "formula": "return True",
             "recalcWhen": 0,
-            "recalcDeps": None,
         }),
         ("Procedures", "Procedure_Parente", {
             "untieColIdFromLabel": True,
@@ -263,7 +271,6 @@ def _construire_definitions_colonnes(
             "isFormula": False,
             "formula": formule_tribunal,
             "recalcWhen": 0,
-            "recalcDeps": None,
         }),
         ("Procedures", "Agent_Enqueteur", {
             "untieColIdFromLabel": True,
@@ -390,7 +397,6 @@ def _construire_definitions_colonnes(
             "isFormula": False,
             "formula": FORMULE_AGENT_CONNECTE,
             "recalcWhen": 0,
-            "recalcDeps": None,
         }),
     ]
 
@@ -557,19 +563,37 @@ def configurer_colonnes(
         tribunal_defaut=tribunal_defaut,
         delai_grace=delai_grace,
     )
-    par_table = defaultdict(list)
     for table_id, col_id, fields in definitions:
-        par_table[table_id].append({"id": col_id, "fields": fields})
+        champs_col = dict(fields)
+        recalc_when = champs_col.pop("recalcWhen", None)
+        recalc_deps = champs_col.pop("recalcDeps", None)
+        if "widgetOptions" in champs_col and not isinstance(champs_col["widgetOptions"], str):
+            champs_col["widgetOptions"] = json.dumps(champs_col["widgetOptions"], ensure_ascii=False)
 
-    for table_id, cols in par_table.items():
         r_patch = requests.patch(
             f"{api_url}/docs/{doc_id}/tables/{table_id}/columns",
             headers=headers,
-            json={"columns": cols},
+            json={"columns": [{"id": col_id, "fields": champs_col}]},
             timeout=REQUEST_TIMEOUT,
         )
-        verifier_reponse_grist(r_patch, f"PATCH colonnes {table_id}")
+        verifier_reponse_grist(r_patch, f"PATCH colonne {table_id}.{col_id}")
         # Note : Grist renvoie JSON null sur PATCH .../columns ; ne pas lire de corps structuré.
+
+        champs_meta = {}
+        if recalc_when is not None:
+            champs_meta["recalcWhen"] = recalc_when
+        if recalc_deps is not None:
+            champs_meta["recalcDeps"] = _normaliser_recalc_deps(recalc_deps)
+
+        if champs_meta:
+            col_ref = cols_map[(tables_ref[table_id], col_id)]
+            r_meta = requests.patch(
+                f"{api_url}/docs/{doc_id}/tables/_grist_Tables_column/records",
+                headers=headers,
+                json={"records": [{"id": col_ref, "fields": champs_meta}]},
+                timeout=REQUEST_TIMEOUT,
+            )
+            verifier_reponse_grist(r_meta, f"PATCH _grist_Tables_column {table_id}.{col_id}")
 
     initialiser_agents(api_url, headers, doc_id=doc_id)
     print(f"Toutes les colonnes et formules ont été configurées ({len(definitions)} colonnes).")

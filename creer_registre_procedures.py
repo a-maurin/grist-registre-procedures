@@ -201,7 +201,19 @@ def assurer_document_grist(
 def _lister_tables(api_url, headers, doc_id):
     r = requests.get(f"{api_url}/docs/{doc_id}/tables", headers=headers, timeout=REQUEST_TIMEOUT)
     verifier_reponse_grist(r, "liste tables")
-    return {t["id"] for t in r.json().get("tables", [])}
+    tables = {t["id"] for t in r.json().get("tables", []) if t.get("id")}
+    # Croise avec _grist_Tables pour détecter les tables masquées sur /tables par ACL.
+    r_meta = requests.get(
+        f"{api_url}/docs/{doc_id}/tables/_grist_Tables/records",
+        headers=headers,
+        timeout=REQUEST_TIMEOUT,
+    )
+    if getattr(r_meta, "status_code", None) == 200:
+        for rec in r_meta.json().get("records", []):
+            tid = rec.get("fields", {}).get("tableId")
+            if tid:
+                tables.add(tid)
+    return tables
 
 
 def _masquer_page_table(api_url, headers, doc_id, table_id):
@@ -324,8 +336,14 @@ def initialiser_classeur(
                 json=[["RemoveTable", "Table1"]],
                 timeout=REQUEST_TIMEOUT,
             )
-            verifier_reponse_grist(r_rm, "suppression Table1")
-            print("Table initiale vide 'Table1' supprimée.")
+            if getattr(r_rm, "status_code", None) == 404:
+                print(
+                    "Avertissement : endpoint /apply indisponible (HTTP 404) ; "
+                    "Table1 vide conservée et masquée du menu latéral."
+                )
+            else:
+                verifier_reponse_grist(r_rm, "suppression Table1")
+                print("Table initiale vide 'Table1' supprimée.")
         else:
             raise RuntimeError("Table1 n'est pas vide : suppression annulée par sécurité.")
 
